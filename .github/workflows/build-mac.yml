@@ -15,6 +15,8 @@ jobs:
   mac:
     # Runner Intel: quelli Apple Silicon hanno code lunghe; la build "universal" crea comunque anche la parte arm64.
     runs-on: macos-15-intel
+    env:
+      FIRMA: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MACOS_CERT_P12 != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,12 +30,40 @@ jobs:
         run: ./scripts/build-web.sh
       - name: App Tauri universale (Intel + Apple Silicon)
         working-directory: src-tauri
-        run: npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ "$FIRMA" = true ]; then
+            # firma Developer ID e notarizzazione Apple fatte da Tauri
+            export APPLE_CERTIFICATE="$MACOS_CERT_P12" APPLE_CERTIFICATE_PASSWORD="$MACOS_CERT_PASSWORD"
+            export APPLE_PASSWORD="$APPLE_APP_PASSWORD"
+            ID="Developer ID Application: Mirco Baiocco ($APPLE_TEAM_ID)"
+            export APPLE_SIGNING_IDENTITY="$ID"
+            CONF=(--config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$ID\",\"hardenedRuntime\":true}}}")
+          else
+            CONF=()
+          fi
+          npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin "${CONF[@]}"
       - name: Programma da Terminale universale
         run: |
           cargo build --release -p stemclean-cli --target aarch64-apple-darwin
           cargo build --release -p stemclean-cli --target x86_64-apple-darwin
           lipo -create -output stemclean target/aarch64-apple-darwin/release/stemclean target/x86_64-apple-darwin/release/stemclean
+      - name: Firma Developer ID e notarizzazione Apple
+        if: env.FIRMA == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          cd "."
+          bash "$GITHUB_WORKSPACE/.github/firma-mac.sh" "stemclean-terminale" "it.mbstudio91.stemclean.cli" "0.1.${{ github.run_number }}" "stemclean"
       - uses: actions/upload-artifact@v4
         with:
           name: StemClean-DNR-Mac
@@ -70,7 +100,7 @@ jobs:
           name: StemClean DNR 2.0.${{ github.run_number }}
           body: |
             Compilato automaticamente da GitHub dal commit ${{ github.sha }}.
-            - StemClean-DNR-mac.dmg: app per Mac (Apple Silicon e Intel). Al primo avvio: clic destro > Apri.
+            - StemClean-DNR-mac.dmg: app per Mac (Apple Silicon e Intel). Se la versione è firmata da Apple si apre con un doppio clic, altrimenti al primo avvio: clic destro > Apri.
             - stemclean-terminale-mac.zip: versione da Terminale.
             - StemClean-DNR-web.html: versione nel browser (motore WebAssembly).
           files: dist/out/*
